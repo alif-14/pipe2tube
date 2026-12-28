@@ -1,0 +1,83 @@
+# pipe2tube
+
+Move your [NewPipe](https://newpipe.net) playlists to
+[FreeTube](https://freetubeapp.io).
+
+FreeTube can import your NewPipe subscriptions, but not your playlists.
+pipe2tube converts both kinds:
+
+- **your own playlists**, read directly from the NewPipe database, in order;
+- **saved playlists** from other people. NewPipe only stores their link, so
+  pipe2tube looks up their videos on YouTube with
+  [yt-dlp](https://github.com/yt-dlp/yt-dlp).
+
+*Do not underestimate the power of a good playlist.*
+
+## Install
+
+You need Python 3.10 or newer.
+
+```bash
+git clone https://github.com/alif-14/pipe2tube.git
+cd pipe2tube
+python3 -m venv .venv
+.venv/bin/pip install .
+```
+
+## Use
+
+1. In NewPipe, go to **Settings > Backup and restore** and export the database.
+   You get a `.zip` file.
+2. Copy it to your computer and extract `newpipe.db` from it.
+3. Try it on one playlist of each kind:
+
+   ```bash
+   .venv/bin/pipe2tube --database newpipe.db --output output --limit 1
+   ```
+
+4. In FreeTube, go to **Settings > Data > Import Playlists** and choose a `.db`
+   file from the `output` folder. **Export your current FreeTube playlists
+   first**, as a backup.
+5. If it looks right, run the command again without `--limit 1`.
+
+| Option | What it does |
+|---|---|
+| `--type local` | only your own playlists (no internet needed) |
+| `--type remote` | only saved playlists |
+| `--limit N` | at most N playlists of each kind |
+| `--overwrite` | replace files that already exist |
+
+`migration-report.txt`, in the output folder, lists what worked and what didn't.
+
+## Limitations
+
+- YouTube only. SoundCloud, PeerTube and other services are skipped.
+- A saved playlist gets the videos it has on YouTube **today**, which may differ
+  from when you saved it. Private or deleted playlists fail.
+- NewPipe doesn't record when you added a video, so FreeTube shows the date of
+  the conversion.
+- Playlists are written to separate files, so you import them one by one.
+- FreeTube may change its playlist format in the future.
+
+## Privacy
+
+Your database is opened read-only and stays on your computer. For saved
+playlists, yt-dlp contacts YouTube. Use `--type local` to stay offline.
+
+## Alternative
+
+[playlistcarry](https://github.com/Rezarys/playlistcarry) does a similar job in
+the browser, with nothing to install. It lists saved playlists as text instead
+of converting their videos.
+
+## Development
+
+```bash
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pytest
+.venv/bin/ruff check .
+```
+
+## Licence
+
+MIT. This project is not affiliated with NewPipe, FreeTube or YouTube.

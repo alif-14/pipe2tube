@@ -28,17 +28,19 @@ python3 -m venv .venv
 
 1. In NewPipe, go to **Settings > Backup and restore** and export the database.
    You get a `.zip` file.
-2. Copy it to your computer and extract `newpipe.db` from it.
+2. Copy it to your computer.
 3. Try it on one playlist of each kind:
 
    ```bash
-   .venv/bin/pipe2tube --database newpipe.db --output output --limit 1
+   .venv/bin/pipe2tube NewPipeData.zip --output output --limit 1
    ```
 
 4. In FreeTube, go to **Settings > Data > Import Playlists** and choose a `.db`
    file from the `output` folder. **Export your current FreeTube playlists
    first**, as a backup.
 5. If it looks right, run the command again without `--limit 1`.
+
+You can also give it the `newpipe.db` file from inside the `.zip`.
 
 | Option | What it does |
 |---|---|
@@ -61,7 +63,9 @@ python3 -m venv .venv
 
 ## Privacy
 
-Your database is opened read-only and stays on your computer. For saved
+Your backup stays on your computer and is never changed. From a `.zip`, only the
+playlist database is read, through a temporary copy that is deleted at the end.
+Your NewPipe settings are not touched. For saved
 playlists, yt-dlp contacts YouTube. Use `--type local` to stay offline.
 
 ## Alternative

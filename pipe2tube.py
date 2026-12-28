@@ -16,14 +16,20 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
+import zipfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+DATABASE_NAME = "newpipe.db"
 YOUTUBE_SERVICE_ID = 0
 
 # What can go wrong with one playlist or video without stopping the others
@@ -82,6 +88,37 @@ def extract_video_id(url: str | None) -> str | None:
         return None
 
     return None
+
+
+@contextmanager
+def open_backup(backup: Path) -> Iterator[Path]:
+    """Give the path of the database, from a NewPipe .zip backup or a .db file.
+
+    Only the database is taken out of a .zip, into a temporary folder that is
+    deleted afterwards. The settings in the backup are never extracted.
+    """
+    backup = backup.expanduser().resolve()
+
+    if not backup.is_file():
+        raise FileNotFoundError(f"File not found: {backup}")
+
+    if not zipfile.is_zipfile(backup):
+        yield backup
+        return
+
+    with (
+        tempfile.TemporaryDirectory(prefix="pipe2tube-") as folder,
+        zipfile.ZipFile(backup) as archive,
+    ):
+        if DATABASE_NAME not in archive.namelist():
+            raise ValueError(f"No {DATABASE_NAME} in {backup.name}")
+
+        database = Path(folder) / DATABASE_NAME
+
+        with archive.open(DATABASE_NAME) as source, database.open("wb") as target:
+            shutil.copyfileobj(source, target)
+
+        yield database
 
 
 def connect_readonly(database: Path) -> sqlite3.Connection:
@@ -586,7 +623,7 @@ def convert_local_playlists(
     return report, stats
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Convert NewPipe remote and local playlists to "
@@ -595,10 +632,9 @@ def main() -> int:
     )
 
     parser.add_argument(
-        "--database",
+        "backup",
         type=Path,
-        required=True,
-        help="Path to the NewPipe SQLite database.",
+        help="Your NewPipe backup: the .zip file, or the newpipe.db inside it.",
     )
 
     parser.add_argument(
@@ -631,12 +667,11 @@ def main() -> int:
         help="Replace existing generated playlist files.",
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if args.limit is not None and args.limit < 0:
         parser.error("--limit must be zero or greater")
 
-    database = args.database.expanduser().resolve()
     output = args.output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
 
@@ -644,31 +679,32 @@ def main() -> int:
     totals = {"successful": 0, "skipped": 0, "failed": 0}
 
     try:
-        if args.type in ("all", "remote"):
-            lines, stats = convert_remote_playlists(
-                database,
-                output,
-                limit=args.limit,
-                overwrite=args.overwrite,
-            )
-            report.extend(lines)
+        with open_backup(args.backup) as database:
+            if args.type in ("all", "remote"):
+                lines, stats = convert_remote_playlists(
+                    database,
+                    output,
+                    limit=args.limit,
+                    overwrite=args.overwrite,
+                )
+                report.extend(lines)
 
-            for key in totals:
-                totals[key] += stats[key]
+                for key in totals:
+                    totals[key] += stats[key]
 
-        if args.type in ("all", "local"):
-            lines, stats = convert_local_playlists(
-                database,
-                output,
-                limit=args.limit,
-                overwrite=args.overwrite,
-            )
-            report.extend(lines)
+            if args.type in ("all", "local"):
+                lines, stats = convert_local_playlists(
+                    database,
+                    output,
+                    limit=args.limit,
+                    overwrite=args.overwrite,
+                )
+                report.extend(lines)
 
-            for key in totals:
-                totals[key] += stats[key]
+                for key in totals:
+                    totals[key] += stats[key]
 
-    except (OSError, sqlite3.Error, ValueError) as exc:
+    except (OSError, sqlite3.Error, ValueError, zipfile.BadZipFile) as exc:
         print(f"Fatal error: {exc}", file=sys.stderr)
         return 2
 

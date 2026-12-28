@@ -32,13 +32,14 @@ python3 -m venv .venv
 3. Try it on one playlist of each kind:
 
    ```bash
-   .venv/bin/pipe2tube NewPipeData.zip --output output --limit 1
+   .venv/bin/pipe2tube NewPipeData.zip --limit 1
    ```
 
-4. In FreeTube, go to **Settings > Data > Import Playlists** and choose a `.db`
-   file from the `output` folder. **Export your current FreeTube playlists
+4. In FreeTube, go to **Settings > Data > Import Playlists** and choose
+   `freetube-playlists.db`. It contains all the converted playlists. **Export your current FreeTube playlists
    first**, as a backup.
-5. If it looks right, run the command again without `--limit 1`.
+5. If it looks right, run the command again with `--overwrite` instead of
+   `--limit 1`, and import the new file.
 
 You can also give it the `newpipe.db` file from inside the `.zip`.
 
@@ -47,9 +48,13 @@ You can also give it the `newpipe.db` file from inside the `.zip`.
 | `--type local` | only your own playlists (no internet needed) |
 | `--type remote` | only saved playlists |
 | `--limit N` | at most N playlists of each kind |
-| `--overwrite` | replace files that already exist |
+| `--output FILE.db` | choose another name or place for the file |
+| `--overwrite` | replace the file if it already exists |
 
-`migration-report.txt`, in the output folder, lists what worked and what didn't.
+`migration-report.txt`, next to the output file, lists what worked and what
+didn't.
+
+Tested with FreeTube 0.26.1 Beta (Flatpak) and a real NewPipe backup.
 
 ## Limitations
 
@@ -58,7 +63,6 @@ You can also give it the `newpipe.db` file from inside the `.zip`.
   from when you saved it. Private or deleted playlists fail.
 - NewPipe doesn't record when you added a video, so FreeTube shows the date of
   the conversion.
-- Playlists are written to separate files, so you import them one by one.
 - FreeTube may change its playlist format in the future.
 
 ## Privacy

@@ -1,13 +1,8 @@
-import json
-import tempfile
 import unittest
-from pathlib import Path
 
 from pipe2tube import (
     extract_video_id,
     make_playlist,
-    safe_filename,
-    write_playlist,
 )
 
 
@@ -51,18 +46,6 @@ class VideoIdTests(unittest.TestCase):
         self.assertIsNone(extract_video_id(None))
 
 
-class FilenameTests(unittest.TestCase):
-
-    def test_unsafe_characters(self):
-        self.assertEqual(
-            safe_filename("My: Playlist/Name"),
-            "My_ Playlist_Name",
-        )
-
-    def test_empty_name(self):
-        self.assertEqual(safe_filename("   "), "playlist")
-
-
 class PlaylistTests(unittest.TestCase):
 
     def test_playlist_structure(self):
@@ -92,58 +75,6 @@ class PlaylistTests(unittest.TestCase):
         )
         self.assertIsInstance(playlist["createdAt"], int)
         self.assertIsInstance(playlist["lastUpdatedAt"], int)
-
-    def test_write_and_read_playlist(self):
-        playlist = make_playlist("Example", [])
-
-        with tempfile.TemporaryDirectory() as directory:
-            destination = Path(directory) / "example.db"
-
-            result = write_playlist(playlist, destination)
-
-            self.assertEqual(result, "written")
-            self.assertTrue(destination.is_file())
-
-            with destination.open(encoding="utf-8") as handle:
-                loaded = json.load(handle)
-
-            self.assertEqual(loaded["playlistName"], "Example")
-            self.assertEqual(loaded["videos"], [])
-
-    def test_existing_file_is_not_overwritten_by_default(self):
-        playlist = make_playlist("Example", [])
-
-        with tempfile.TemporaryDirectory() as directory:
-            destination = Path(directory) / "example.db"
-            destination.write_text("original", encoding="utf-8")
-
-            result = write_playlist(playlist, destination)
-
-            self.assertEqual(result, "exists")
-            self.assertEqual(
-                destination.read_text(encoding="utf-8"),
-                "original",
-            )
-
-    def test_overwrite(self):
-        playlist = make_playlist("Example", [])
-
-        with tempfile.TemporaryDirectory() as directory:
-            destination = Path(directory) / "example.db"
-            destination.write_text("original", encoding="utf-8")
-
-            result = write_playlist(
-                playlist,
-                destination,
-                overwrite=True,
-            )
-
-            self.assertEqual(result, "written")
-
-            with destination.open(encoding="utf-8") as handle:
-                loaded = json.load(handle)
-
-            self.assertEqual(loaded["playlistName"], "Example")
 
 
 if __name__ == "__main__":

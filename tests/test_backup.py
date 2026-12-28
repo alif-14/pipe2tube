@@ -7,12 +7,21 @@ import zipfile
 
 import pytest
 
+import pipe2tube
 from pipe2tube import main, open_backup
+
+
+def read_like_freetube(path):
+    """Read a file the way FreeTube 0.26 does, including its quirk.
+
+    It splits on line breaks, then drops the last part without looking at it.
+    """
+    return [json.loads(line) for line in path.read_text("utf-8").split("\n")[:-1]]
 
 
 @pytest.fixture
 def database(tmp_path):
-    """A NewPipe database with one playlist, whose videos are not in ID order."""
+    """A NewPipe database with two playlists of its own and two saved ones."""
     path = tmp_path / "newpipe.db"
     connection = sqlite3.connect(path)
     connection.executescript(
@@ -23,11 +32,16 @@ def database(tmp_path):
             display_index INTEGER);
         CREATE TABLE playlist_stream_join (playlist_id INTEGER, stream_id INTEGER,
             join_index INTEGER);
+        CREATE TABLE remote_playlists (uid INTEGER PRIMARY KEY, service_id INTEGER,
+            name TEXT, url TEXT, stream_count INTEGER, display_index INTEGER);
         INSERT INTO streams VALUES
             (1, 0, 'https://www.youtube.com/watch?v=firstVideo1', 'One', 'A', NULL, 10),
             (2, 0, 'https://www.youtube.com/watch?v=secondVide2', 'Two', 'B', NULL, 20);
-        INSERT INTO playlists VALUES (1, 'My list', 0);
-        INSERT INTO playlist_stream_join VALUES (1, 1, 1), (1, 2, 0);
+        INSERT INTO playlists VALUES (1, 'My list', 0), (2, 'Été 日本', 1);
+        INSERT INTO playlist_stream_join VALUES (1, 1, 1), (1, 2, 0), (2, 1, 0);
+        INSERT INTO remote_playlists VALUES
+            (1, 0, 'Saved', 'https://www.youtube.com/playlist?list=good', 1, 0),
+            (2, 0, 'Deleted', 'https://www.youtube.com/playlist?list=bad', 5, 1);
         """
     )
     connection.close()
@@ -44,16 +58,85 @@ def backup(tmp_path, database):
     return path
 
 
+@pytest.fixture
+def fake_youtube(monkeypatch):
+    """Answer like yt-dlp, without the internet."""
+
+    def answer(url, **_):
+        if url.endswith("list=bad"):
+            raise RuntimeError("This playlist does not exist")
+        video = {"id": "remoteVide3", "title": "Three", "duration": 30}
+        # None is an entry that yt-dlp could not read
+        return {"entries": [{**video, "channel": "C", "channel_id": "UC3"}, None]}
+
+    monkeypatch.setattr(pipe2tube, "run_ytdlp", answer)
+
+
 @pytest.mark.parametrize("source", ["database", "backup"])
 def test_zip_and_db_both_work(source, request, tmp_path):
-    output = tmp_path / "output"
+    output = tmp_path / "playlists.db"
     path = request.getfixturevalue(source)
 
     assert main([str(path), "--output", str(output), "--type", "local"]) == 0
 
-    playlist = json.loads((output / "own_1_My list.db").read_text(encoding="utf-8"))
-    assert playlist["playlistName"] == "My list"
-    assert [video["title"] for video in playlist["videos"]] == ["Two", "One"]
+    first, second = read_like_freetube(output)
+    assert first["playlistName"] == "My list"
+    assert [video["title"] for video in first["videos"]] == ["Two", "One"]
+    assert second["playlistName"] == "Été 日本"
+
+
+def test_all_playlists_go_in_one_file(backup, fake_youtube, tmp_path):
+    output = tmp_path / "playlists.db"
+
+    # 1 means that something failed: here, the deleted playlist
+    assert main([str(backup), "--output", str(output)]) == 1
+
+    names = [playlist["playlistName"] for playlist in read_like_freetube(output)]
+    assert names == ["My list", "Été 日本", "Saved"]
+
+
+def test_report_separates_own_and_saved_playlists(backup, fake_youtube, tmp_path):
+    main([str(backup), "--output", str(tmp_path / "playlists.db")])
+
+    assert (tmp_path / "migration-report.txt").read_text("utf-8").splitlines() == [
+        "Your own playlists",
+        "CONVERTED: My list (2 videos)",
+        "CONVERTED: Été 日本 (1 videos)",
+        "",
+        "Saved playlists",
+        "CONVERTED: Saved (1 videos), 1 unavailable",
+        "FAILED: Deleted (This playlist does not exist)",
+        "",
+        "Playlists: 3 converted, 0 skipped, 1 failed",
+    ]
+
+
+def test_every_video_has_what_freetube_requires(backup, fake_youtube, tmp_path):
+    output = tmp_path / "playlists.db"
+    main([str(backup), "--output", str(output)])
+
+    required = {"videoId", "title", "lengthSeconds", "timeAdded"}
+    for playlist in read_like_freetube(output):
+        assert all(required <= video.keys() for video in playlist["videos"])
+
+
+def test_existing_file_is_kept_unless_asked(backup, tmp_path):
+    output = tmp_path / "playlists.db"
+    output.write_text("precious", encoding="utf-8")
+    command = [str(backup), "--output", str(output), "--type", "local"]
+
+    with pytest.raises(SystemExit):
+        main(command)
+    assert output.read_text("utf-8") == "precious"
+
+    assert main([*command, "--overwrite"]) == 0
+    assert len(read_like_freetube(output)) == 2
+
+
+def test_output_must_be_a_db_file(backup, capsys):
+    with pytest.raises(SystemExit):
+        main([str(backup), "--output", "output"])
+    assert "--output my-playlists.db" in capsys.readouterr().err
 
 
 def test_only_the_database_is_extracted_then_deleted(backup, tmp_path, monkeypatch):
@@ -71,5 +154,5 @@ def test_zip_without_a_database(tmp_path, capsys):
     with zipfile.ZipFile(path, "w") as archive:
         archive.writestr("cat.jpg", "meow")
 
-    assert main([str(path), "--output", str(tmp_path / "output")]) == 2
+    assert main([str(path), "--output", str(tmp_path / "playlists.db")]) == 2
     assert "No newpipe.db in photos.zip" in capsys.readouterr().err

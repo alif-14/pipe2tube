@@ -34,7 +34,6 @@ YOUTUBE_SERVICE_ID = 0
 
 # What can go wrong with one playlist or video without stopping the others
 YTDLP_ERRORS = (RuntimeError, OSError, subprocess.TimeoutExpired)
-PLAYLIST_ERRORS = (*YTDLP_ERRORS, ValueError, sqlite3.Error)
 
 VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
@@ -42,13 +41,6 @@ VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
 def now_ms() -> int:
     """Return the current Unix timestamp in milliseconds."""
     return time.time_ns() // 1_000_000
-
-
-def safe_filename(name: str) -> str:
-    """Replace characters that are unsafe in common filesystems."""
-    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name)
-    name = name.strip(" .")
-    return (name[:120] or "playlist")
 
 
 def extract_video_id(url: str | None) -> str | None:
@@ -332,401 +324,221 @@ def make_playlist(name: str, videos: list[dict]) -> dict:
     }
 
 
-def write_playlist(
-    playlist: dict,
-    destination: Path,
-    *,
-    overwrite: bool = False,
-) -> str:
-    """Validate and atomically write a FreeTube-compatible JSON file."""
-    if destination.exists() and not overwrite:
-        return "exists"
+def write_playlists(playlists: list[dict], destination: Path) -> None:
+    """Write all the playlists to one file, with one JSON object per line.
+
+    FreeTube drops whatever follows the last line break, so the file must end
+    with one. We write to a temporary file first: if something goes wrong, there
+    is no half-written file, and an existing file is not damaged.
+    """
+    lines = [
+        json.dumps(playlist, ensure_ascii=False, separators=(",", ":")) + "\n"
+        for playlist in playlists
+    ]
 
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(
-        destination.name + f".{uuid.uuid4().hex}.tmp"
-    )
+    temporary = destination.with_name(f"{destination.name}.{uuid.uuid4().hex}.tmp")
 
     try:
-        temporary.write_text(
-            json.dumps(
-                playlist,
-                ensure_ascii=False,
-                separators=(",", ":"),
-            ) + "\n",
-            encoding="utf-8",
-        )
-
-        with temporary.open(encoding="utf-8") as handle:
-            verification = json.load(handle)
-
-        if not isinstance(verification.get("videos"), list):
-            raise ValueError("Generated playlist has no videos list")
-
-        if not verification.get("_id"):
-            raise ValueError("Generated playlist has no ID")
-
-        if not verification.get("playlistName"):
-            raise ValueError("Generated playlist has no name")
-
-        if destination.exists() and not overwrite:
-            return "exists"
-
+        temporary.write_text("".join(lines), encoding="utf-8")
         temporary.replace(destination)
-        return "written"
-
     finally:
         temporary.unlink(missing_ok=True)
 
 
-def limited(items: list, limit: int | None) -> list:
-    """Return at most limit items, or all items when limit is None."""
-    return items if limit is None else items[:limit]
+class Report:
+    """Print what happens to each playlist, and remember it for the report file."""
 
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.counts = {"converted": 0, "skipped": 0, "failed": 0}
 
-def convert_remote_playlists(
-    database: Path,
-    output: Path,
-    *,
-    limit: int | None = None,
-    overwrite: bool = False,
-) -> tuple[list[str], dict[str, int]]:
-    """Convert saved remote playlists."""
-    rows = limited(read_remote_playlists(database), limit)
+    def add(self, result: str, message: str) -> None:
+        self.counts[result] += 1
+        self.note(f"{result.upper()}: {message}")
 
-    report = []
-    stats = {"successful": 0, "skipped": 0, "failed": 0}
-
-    print("\n" + "=" * 60)
-    print(f"REMOTE PLAYLISTS: processing {len(rows)}")
-
-    for uid, service_id, name, url, expected_count in rows:
-        if not name or not name.strip() or not url:
-            message = f"FAILED remote uid={uid}: missing name or URL"
-            print(message)
-            report.append(message)
-            stats["failed"] += 1
-            continue
-
-        name = name.strip()
-        destination = output / f"{uid}_{safe_filename(name)}.db"
-
-        if destination.exists() and not overwrite:
-            message = f"SKIPPED remote {name}: output already exists"
-            print(message)
-            report.append(message)
-            stats["skipped"] += 1
-            continue
-
-        if service_id != YOUTUBE_SERVICE_ID:
-            message = (
-                f"SKIPPED remote {name}: unsupported service "
-                f"{service_id}"
-            )
-            print(message)
-            report.append(message)
-            stats["skipped"] += 1
-            continue
-
-        try:
-            print(f"\nRemote playlist: {name}")
-            data = run_ytdlp(url, flat_playlist=True)
-            entries = data.get("entries") or []
-
-            if not entries:
-                raise RuntimeError("No playlist entries returned")
-
-            videos = []
-            missing = []
-
-            for index, entry in enumerate(entries, start=1):
-                if not entry:
-                    missing.append(f"entry-{index}")
-                    continue
-
-                video = remote_video_metadata(entry)
-
-                if video:
-                    videos.append(video)
-                else:
-                    missing.append(str(entry.get("id", f"entry-{index}")))
-
-                print(f"\r  Processed {index}/{len(entries)} entries", end="")
-            
-            print()
-
-            if not videos:
-                raise RuntimeError("No usable YouTube videos found")
-
-            playlist = make_playlist(name, videos)
-            result = write_playlist(
-                playlist,
-                destination,
-                overwrite=overwrite,
-            )
-
-            if result == "exists":
-                message = f"SKIPPED remote {name}: output already exists"
-                stats["skipped"] += 1
-            else:
-                message = (
-                    f"SUCCESS remote uid={uid} | {name} | "
-                    f"{len(videos)} videos | {destination.name}"
-                )
-                stats["successful"] += 1
-
-            if expected_count is not None and len(videos) != expected_count:
-                message += f" | NewPipe expected {expected_count}"
-
-            if missing:
-                message += f" | {len(missing)} entries unavailable"
-                report.append(
-                    f"  Unavailable entries for {name}: "
-                    + ", ".join(missing)
-                )
-
-            print(message)
-            report.append(message)
-
-        except PLAYLIST_ERRORS as exc:
-            message = f"FAILED remote uid={uid} | {name} | {exc}"
-            print(message)
-            report.append(message)
-            stats["failed"] += 1
-
-    return report, stats
+    def note(self, message: str) -> None:
+        print(message)
+        self.lines.append(message)
 
 
 def convert_local_playlists(
-    database: Path,
-    output: Path,
-    *,
-    limit: int | None = None,
-    overwrite: bool = False,
-) -> tuple[list[str], dict[str, int]]:
-    """Convert playlists created locally in NewPipe."""
-    rows = limited(read_local_playlists(database), limit)
-
-    report = []
-    stats = {"successful": 0, "skipped": 0, "failed": 0}
-
-    print("\n" + "=" * 60)
-    print(f"LOCAL PLAYLISTS: processing {len(rows)}")
-
+    database: Path, report: Report, limit: int | None = None
+) -> list[dict]:
+    """Convert the playlists created in NewPipe."""
+    report.note("Your own playlists")
+    playlists = []
     connection = connect_readonly(database)
 
     try:
-        for uid, name in rows:
-            if not name or not name.strip():
-                message = f"FAILED local uid={uid}: missing playlist name"
-                print(message)
-                report.append(message)
-                stats["failed"] += 1
+        for uid, name in read_local_playlists(database)[:limit]:
+            name = (name or "").strip() or f"Playlist {uid}"
+            entries = connection.execute(
+                """
+                SELECT s.service_id, s.url, s.title, s.uploader, s.uploader_url,
+                       s.duration
+                FROM playlist_stream_join AS j
+                JOIN streams AS s ON s.uid = j.stream_id
+                WHERE j.playlist_id = ?
+                ORDER BY j.join_index
+                """,
+                (uid,),
+            ).fetchall()
+
+            videos = [
+                video
+                for service_id, *details in entries
+                if service_id == YOUTUBE_SERVICE_ID
+                and (video := local_video_metadata(*details))
+            ]
+
+            if not videos:
+                report.add("skipped", f"{name} (no YouTube videos)")
                 continue
 
-            name = name.strip()
-            destination = output / (
-                f"own_{uid}_{safe_filename(name)}.db"
-            )
+            playlists.append(make_playlist(name, videos))
+            message = f"{name} ({len(videos)} videos)"
 
-            if destination.exists() and not overwrite:
-                message = f"SKIPPED local {name}: output already exists"
-                print(message)
-                report.append(message)
-                stats["skipped"] += 1
-                continue
+            if len(videos) < len(entries):
+                message += f", {len(entries) - len(videos)} not from YouTube"
 
-            try:
-                entries = connection.execute(
-                    """
-                    SELECT
-                        s.service_id,
-                        s.url,
-                        s.title,
-                        s.uploader,
-                        s.uploader_url,
-                        s.duration
-                    FROM playlist_stream_join AS j
-                    JOIN streams AS s ON s.uid = j.stream_id
-                    WHERE j.playlist_id = ?
-                    ORDER BY j.join_index
-                    """,
-                    (uid,),
-                ).fetchall()
-
-                videos = []
-                unsupported = 0
-
-                for (
-                    service_id,
-                    url,
-                    title,
-                    author,
-                    author_url,
-                    duration,
-                ) in entries:
-                    if service_id != YOUTUBE_SERVICE_ID:
-                        unsupported += 1
-                        continue
-
-                    video = local_video_metadata(
-                        url,
-                        title,
-                        author,
-                        author_url,
-                        duration,
-                    )
-
-                    if video:
-                        videos.append(video)
-                    else:
-                        unsupported += 1
-
-                if not videos:
-                    raise RuntimeError(
-                        "No supported YouTube videos in playlist"
-                    )
-
-                playlist = make_playlist(name, videos)
-
-                result = write_playlist(
-                    playlist,
-                    destination,
-                    overwrite=overwrite,
-                )
-
-                if result == "exists":
-                    message = f"SKIPPED local {name}: output already exists"
-                    stats["skipped"] += 1
-                else:
-                    message = (
-                        f"SUCCESS local uid={uid} | {name} | "
-                        f"{len(videos)} videos | {destination.name}"
-                    )
-                    stats["successful"] += 1
-
-                if unsupported:
-                    message += f" | {unsupported} unsupported entries"
-
-                print(message)
-                report.append(message)
-
-            except PLAYLIST_ERRORS as exc:
-                message = f"FAILED local uid={uid} | {name} | {exc}"
-                print(message)
-                report.append(message)
-                stats["failed"] += 1
-
+            report.add("converted", message)
     finally:
         connection.close()
 
-    return report, stats
+    return playlists
 
 
-def main(argv: list[str] | None = None) -> int:
+def convert_remote_playlists(
+    database: Path, report: Report, limit: int | None = None
+) -> list[dict]:
+    """Convert the playlists saved from other people, using yt-dlp."""
+    report.note("\nSaved playlists")
+    playlists = []
+
+    for uid, service_id, name, url, expected in read_remote_playlists(database)[:limit]:
+        name = (name or "").strip() or f"Saved playlist {uid}"
+
+        if service_id != YOUTUBE_SERVICE_ID:
+            report.add("skipped", f"{name} (not from YouTube)")
+            continue
+
+        if not url:
+            report.add("failed", f"{name} (no link in the backup)")
+            continue
+
+        print(f"Looking up {name}...")
+
+        try:
+            entries = run_ytdlp(url, flat_playlist=True).get("entries") or []
+            videos = [
+                video
+                for entry in entries
+                if entry and (video := remote_video_metadata(entry))
+            ]
+        except YTDLP_ERRORS as exc:
+            report.add("failed", f"{name} ({exc})")
+            continue
+
+        if not videos:
+            report.add("failed", f"{name} (no videos found)")
+            continue
+
+        playlists.append(make_playlist(name, videos))
+        message = f"{name} ({len(videos)} videos)"
+
+        if len(videos) < len(entries):
+            message += f", {len(entries) - len(videos)} unavailable"
+
+        if expected is not None and len(videos) != expected:
+            message += f", NewPipe remembered {expected}"
+
+        report.add("converted", message)
+
+    return playlists
+
+
+def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description=(
-            "Convert NewPipe remote and local playlists to "
-            "FreeTube-compatible files."
-        )
+        description="Move your NewPipe playlists to FreeTube."
     )
-
     parser.add_argument(
         "backup",
         type=Path,
         help="Your NewPipe backup: the .zip file, or the newpipe.db inside it.",
     )
-
     parser.add_argument(
         "--output",
         type=Path,
-        default=Path("output"),
-        help="Output directory for FreeTube playlist files.",
+        default=Path("freetube-playlists.db"),
+        help="File to create for FreeTube (default: %(default)s).",
     )
-
+    parser.add_argument(
+        "--type",
+        choices=("all", "local", "remote"),
+        default="all",
+        help="local: playlists you created. remote: playlists you saved. "
+        "Default: all.",
+    )
     parser.add_argument(
         "--limit",
         type=int,
-        default=None,
-        help=(
-            "Process at most N playlists of EACH selected type. "
-            "For example, --limit 1 processes one remote and one local."
-        ),
+        help="Convert at most N playlists of each type, to try it out.",
     )
-
-    parser.add_argument(
-        "--type",
-        choices=("all", "remote", "local"),
-        default="all",
-        help="Which playlist types to process (default: all).",
-    )
-
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Replace existing generated playlist files.",
+        help="Replace the output file if it already exists.",
     )
-
     args = parser.parse_args(argv)
 
-    if args.limit is not None and args.limit < 0:
-        parser.error("--limit must be zero or greater")
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be at least 1")
 
-    output = args.output.expanduser().resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    if args.output.suffix != ".db":
+        parser.error(
+            f"--output must be a file ending in .db, not '{args.output}'. "
+            "For example: --output my-playlists.db"
+        )
 
-    report = []
-    totals = {"successful": 0, "skipped": 0, "failed": 0}
+    # Checked before the conversion, which can take a while
+    if args.output.exists() and not args.overwrite:
+        parser.error(f"{args.output} already exists (use --overwrite to replace it)")
+
+    return args
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_arguments(argv)
+    report = Report()
+    playlists = []
 
     try:
         with open_backup(args.backup) as database:
-            if args.type in ("all", "remote"):
-                lines, stats = convert_remote_playlists(
-                    database,
-                    output,
-                    limit=args.limit,
-                    overwrite=args.overwrite,
-                )
-                report.extend(lines)
-
-                for key in totals:
-                    totals[key] += stats[key]
-
             if args.type in ("all", "local"):
-                lines, stats = convert_local_playlists(
-                    database,
-                    output,
-                    limit=args.limit,
-                    overwrite=args.overwrite,
-                )
-                report.extend(lines)
+                playlists += convert_local_playlists(database, report, args.limit)
 
-                for key in totals:
-                    totals[key] += stats[key]
+            if args.type in ("all", "remote"):
+                playlists += convert_remote_playlists(database, report, args.limit)
+
+        counts = ", ".join(f"{n} {result}" for result, n in report.counts.items())
+        report.note(f"\nPlaylists: {counts}")
+
+        if not playlists:
+            print("Nothing to import, so no file was created.")
+            return 1
+
+        write_playlists(playlists, args.output)
+        report_path = args.output.with_name("migration-report.txt")
+        report_path.write_text("\n".join(report.lines) + "\n", encoding="utf-8")
 
     except (OSError, sqlite3.Error, ValueError, zipfile.BadZipFile) as exc:
-        print(f"Fatal error: {exc}", file=sys.stderr)
+        print(f"Error: {exc}", file=sys.stderr)
         return 2
 
-    report.extend([
-        "",
-        "=" * 60,
-        "MIGRATION SUMMARY",
-        f"Successful: {totals['successful']}",
-        f"Skipped: {totals['skipped']}",
-        f"Failed: {totals['failed']}",
-    ])
-
-    report_path = output / "migration-report.txt"
-    report_path.write_text(
-        "\n".join(report) + "\n",
-        encoding="utf-8",
-    )
-
-    print("\n" + "\n".join(report[-6:]))
-    print(f"\nReport: {report_path}")
-
-    return 1 if totals["failed"] else 0
+    print(f"Import this file in FreeTube: {args.output}")
+    print(f"Details: {report_path}")
+    return 1 if report.counts["failed"] else 0
 
 
 if __name__ == "__main__":

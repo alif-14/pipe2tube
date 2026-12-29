@@ -72,10 +72,7 @@ def extract_video_id(url: str | None) -> str | None:
             else:
                 parts = parsed.path.strip("/").split("/")
 
-                if (
-                    len(parts) >= 2
-                    and parts[0] in {"shorts", "embed", "live", "v"}
-                ):
+                if len(parts) >= 2 and parts[0] in {"shorts", "embed", "live", "v"}:
                     candidate = parts[1]
                 else:
                     candidate = None
@@ -195,9 +192,7 @@ def run_ytdlp(url: str) -> dict:
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(
-            f"yt-dlp returned invalid JSON: {exc}"
-        ) from exc
+        raise RuntimeError(f"yt-dlp returned invalid JSON: {exc}") from exc
 
     if not isinstance(data, dict):
         raise RuntimeError("yt-dlp returned an unexpected result")
@@ -601,8 +596,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         "--type",
         choices=("all", "local", "remote"),
         default="all",
-        help="local: playlists you created. remote: playlists you saved. "
-        "Default: all.",
+        help="local: playlists you created. remote: playlists you saved. Default: all.",
     )
     parser.add_argument(
         "--list",

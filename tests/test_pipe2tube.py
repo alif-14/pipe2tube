@@ -7,12 +7,9 @@ from pipe2tube import (
 
 
 class VideoIdTests(unittest.TestCase):
-
     def test_standard_watch_url(self):
         self.assertEqual(
-            extract_video_id(
-                "https://www.youtube.com/watch?v=abcDEF12_-3"
-            ),
+            extract_video_id("https://www.youtube.com/watch?v=abcDEF12_-3"),
             "abcDEF12_-3",
         )
 
@@ -24,30 +21,21 @@ class VideoIdTests(unittest.TestCase):
 
     def test_shorts_url(self):
         self.assertEqual(
-            extract_video_id(
-                "https://www.youtube.com/shorts/abcDEF12_-3"
-            ),
+            extract_video_id("https://www.youtube.com/shorts/abcDEF12_-3"),
             "abcDEF12_-3",
         )
 
     def test_non_youtube_url(self):
-        self.assertIsNone(
-            extract_video_id("https://example.com/video")
-        )
+        self.assertIsNone(extract_video_id("https://example.com/video"))
 
     def test_invalid_video_id(self):
-        self.assertIsNone(
-            extract_video_id(
-                "https://www.youtube.com/watch?v=not-valid"
-            )
-        )
+        self.assertIsNone(extract_video_id("https://www.youtube.com/watch?v=not-valid"))
 
     def test_missing_url(self):
         self.assertIsNone(extract_video_id(None))
 
 
 class PlaylistTests(unittest.TestCase):
-
     def test_playlist_structure(self):
         videos = [
             {
@@ -70,9 +58,7 @@ class PlaylistTests(unittest.TestCase):
             "Example playlist",
         )
         self.assertEqual(playlist["videos"], videos)
-        self.assertTrue(
-            playlist["_id"].startswith("ft-playlist--")
-        )
+        self.assertTrue(playlist["_id"].startswith("ft-playlist--"))
         self.assertIsInstance(playlist["createdAt"], int)
         self.assertIsInstance(playlist["lastUpdatedAt"], int)
 

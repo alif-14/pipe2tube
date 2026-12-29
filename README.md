@@ -107,6 +107,7 @@ of converting their videos.
 .venv/bin/pip install -e ".[dev]"
 .venv/bin/python -m pytest
 .venv/bin/ruff check .
+.venv/bin/ruff format --check .
 ```
 
 ## Licence

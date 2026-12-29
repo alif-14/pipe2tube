@@ -32,5 +32,8 @@ jobs:
       - name: Run tests
         run: python -m pytest
 
-      - name: Check formatting and lint
+      - name: Lint
         run: ruff check .
+
+      - name: Check formatting
+        run: ruff format --check .

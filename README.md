@@ -29,26 +29,38 @@ python3 -m venv .venv
 1. In NewPipe, go to **Settings > Backup and restore** and export the database.
    You get a `.zip` file.
 2. Copy it to your computer.
-3. Try it on one playlist of each kind:
+3. See which playlists are in it. This works offline and creates no files:
+
+   ```bash
+   .venv/bin/pipe2tube NewPipeData.zip --list
+   ```
+
+4. Try it on one playlist of each kind:
 
    ```bash
    .venv/bin/pipe2tube NewPipeData.zip --limit 1
    ```
 
-4. In FreeTube, go to **Settings > Data > Import Playlists** and choose
+5. In FreeTube, go to **Settings > Data > Import Playlists** and choose
    `freetube-playlists.db`. It contains all the converted playlists. **Export
    your current FreeTube playlists first**, as a backup.
-5. If it looks right, run the command again with `--overwrite` instead of
+6. If it looks right, run the command again with `--overwrite` instead of
    `--limit 1`, and import the new file.
 
-Saved playlists take time: a real backup with 130 of them took 25 minutes, about
-12 seconds each. If you stop with Ctrl+C, the playlists that are already finished
-are still written to the file.
+Your own playlists are converted almost instantly, because everything needed is in
+the backup. Saved playlists take longer, because their videos are looked up on
+YouTube. For example, a real backup with 130 saved playlists, from 3 to more than
+500 videos each, took 25 minutes. Your time will depend on your playlists and your
+connection.
+
+If you stop with Ctrl+C, the playlists that are already finished are still written
+to the file.
 
 You can also give it the `newpipe.db` file from inside the `.zip`.
 
 | Option | What it does |
 |---|---|
+| `--list` | only show the playlists in the backup |
 | `--type local` | only your own playlists (no internet needed) |
 | `--type remote` | only saved playlists |
 | `--limit N` | at most N playlists of each kind |

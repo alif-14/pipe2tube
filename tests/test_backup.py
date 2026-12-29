@@ -120,6 +120,37 @@ def test_report_separates_own_and_saved_playlists(backup, fake_youtube, tmp_path
     ]
 
 
+def test_list_shows_playlists_without_converting(
+    database, monkeypatch, tmp_path, capsys
+):
+    def no_internet(_):
+        raise AssertionError("--list must stay offline")
+
+    monkeypatch.setattr(pipe2tube, "run_ytdlp", no_internet)
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "INSERT INTO remote_playlists VALUES (3, 1, 'My list', 'soundcloud', -1, 2)"
+    )
+    connection.commit()
+    connection.close()
+    output = tmp_path / "playlists.db"
+
+    assert main([str(database), "--list", "--output", str(output)]) == 0
+
+    assert not output.exists()
+    assert capsys.readouterr().out.splitlines() == [
+        "",
+        "Your own playlists (2)",
+        "      2  My list  [duplicate name]",
+        "      1  Été 日本",
+        "",
+        "Saved playlists, with the number of videos NewPipe last saw (3)",
+        "      1  Saved",
+        "      5  Deleted",
+        "      ?  My list  [duplicate name]  [not from YouTube, will be skipped]",
+    ]
+
+
 def test_unknown_errors_are_shown_as_they_are():
     message = pipe2tube.explain_error(RuntimeError("ERROR: no connection"))
     assert message == "yt-dlp says: ERROR: no connection"

@@ -329,6 +329,60 @@ def local_video_metadata(
     }
 
 
+def list_playlists(database: Path, kind: str) -> None:
+    """Show the playlists in the backup, without converting or going online."""
+    own, saved = [], []
+
+    if kind in ("all", "local"):
+        connection = connect_readonly(database)
+
+        try:
+            counts = dict(
+                connection.execute(
+                    "SELECT playlist_id, COUNT(*) FROM playlist_stream_join "
+                    "GROUP BY playlist_id"
+                )
+            )
+        finally:
+            connection.close()
+
+        for uid, name in read_local_playlists(database):
+            name = (name or "").strip() or f"Playlist {uid}"
+            own.append((name, counts.get(uid, 0), YOUTUBE_SERVICE_ID))
+
+    if kind in ("all", "remote"):
+        for uid, service_id, name, _, count in read_remote_playlists(database):
+            name = (name or "").strip() or f"Saved playlist {uid}"
+            saved.append((name, count, service_id))
+
+    repeated = Counter(name for name, *_ in own + saved)
+
+    for heading, playlists in (
+        ("Your own playlists", own),
+        ("Saved playlists, with the number of videos NewPipe last saw", saved),
+    ):
+        if not playlists:
+            continue
+
+        print(f"\n{heading} ({len(playlists)})")
+
+        for name, count, service_id in playlists:
+            # NewPipe uses negative numbers when it doesn't know the count
+            shown = "?" if count is None or count < 0 else count
+            notes = ""
+
+            if repeated[name] > 1:
+                notes += "  [duplicate name]"
+
+            if service_id != YOUTUBE_SERVICE_ID:
+                notes += "  [not from YouTube, will be skipped]"
+
+            print(f"{shown:>7}  {name}{notes}")
+
+    if not own and not saved:
+        print("No playlists in this backup.")
+
+
 def make_playlist(name: str, videos: list[dict]) -> dict:
     """Build a playlist in the format that FreeTube imports."""
     timestamp = now_ms()
@@ -551,6 +605,11 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         "Default: all.",
     )
     parser.add_argument(
+        "--list",
+        action="store_true",
+        help="Only show the playlists in the backup, without converting them.",
+    )
+    parser.add_argument(
         "--limit",
         type=int,
         help="Convert at most N playlists of each type, to try it out.",
@@ -572,7 +631,7 @@ def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
         )
 
     # Checked before the conversion, which can take a while
-    if args.output.exists() and not args.overwrite:
+    if args.output.exists() and not args.overwrite and not args.list:
         parser.error(f"{args.output} already exists (use --overwrite to replace it)")
 
     return args
@@ -585,6 +644,10 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with open_backup(args.backup) as database:
+            if args.list:
+                list_playlists(database, args.type)
+                return 0
+
             if args.type in ("all", "local"):
                 playlists += convert_local_playlists(database, report, args.limit)
 

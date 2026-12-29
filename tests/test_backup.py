@@ -62,7 +62,7 @@ def backup(tmp_path, database):
 def fake_youtube(monkeypatch):
     """Answer like yt-dlp, without the internet."""
 
-    def answer(url, **_):
+    def answer(url):
         if url.endswith("list=bad"):
             raise RuntimeError("This playlist does not exist")
         video = {"id": "remoteVide3", "title": "Three", "duration": 30}
@@ -70,6 +70,7 @@ def fake_youtube(monkeypatch):
         return {"entries": [{**video, "channel": "C", "channel_id": "UC3"}, None]}
 
     monkeypatch.setattr(pipe2tube, "run_ytdlp", answer)
+    monkeypatch.setattr(pipe2tube, "look_up_channel", lambda _: "Looked up")
 
 
 @pytest.mark.parametrize("source", ["database", "backup"])
@@ -109,6 +110,42 @@ def test_report_separates_own_and_saved_playlists(backup, fake_youtube, tmp_path
         "",
         "Playlists: 3 converted, 0 skipped, 1 failed",
     ]
+
+
+def test_only_missing_channels_are_looked_up(fake_youtube):
+    videos = [
+        {"videoId": "remoteVide3", "author": "C"},
+        {"videoId": "remoteVide4", "author": ""},
+    ]
+    pipe2tube.add_missing_channels(videos)
+    assert [video["author"] for video in videos] == ["C", "Looked up"]
+
+
+def test_channel_lookup_without_internet(monkeypatch):
+    def no_internet(*_, **__):
+        raise OSError("no internet")
+
+    monkeypatch.setattr(pipe2tube.urllib.request, "urlopen", no_internet)
+    assert pipe2tube.look_up_channel("remoteVide3") == ""
+
+
+def test_ctrl_c_keeps_finished_playlists(backup, fake_youtube, monkeypatch, tmp_path):
+    answer = pipe2tube.run_ytdlp
+
+    def stop_at_the_second(url):
+        if url.endswith("list=bad"):
+            raise KeyboardInterrupt
+        return answer(url)
+
+    monkeypatch.setattr(pipe2tube, "run_ytdlp", stop_at_the_second)
+    output = tmp_path / "playlists.db"
+
+    assert main([str(backup), "--output", str(output)]) == 1
+
+    names = [playlist["playlistName"] for playlist in read_like_freetube(output)]
+    assert names == ["My list", "Été 日本", "Saved"]
+    report = (tmp_path / "migration-report.txt").read_text("utf-8")
+    assert "STOPPED: 1 saved playlists not converted" in report
 
 
 def test_every_video_has_what_freetube_requires(backup, fake_youtube, tmp_path):

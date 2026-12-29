@@ -22,17 +22,22 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 import uuid
 import zipfile
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 DATABASE_NAME = "newpipe.db"
 YOUTUBE_SERVICE_ID = 0
 
-# What can go wrong with one playlist or video without stopping the others
+# How many channel names to ask YouTube for at the same time
+CHANNEL_LOOKUPS = 4
+
+# What can go wrong with one playlist without stopping the others
 YTDLP_ERRORS = (RuntimeError, OSError, subprocess.TimeoutExpired)
 
 VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -158,8 +163,8 @@ def read_local_playlists(database: Path) -> list[tuple]:
         connection.close()
 
 
-def run_ytdlp(url: str, *, flat_playlist: bool = False) -> dict:
-    """Return JSON metadata from yt-dlp without downloading videos."""
+def run_ytdlp(url: str) -> dict:
+    """Return a playlist's details from yt-dlp, without opening each video."""
     command = [
         sys.executable,
         "-m",
@@ -167,14 +172,9 @@ def run_ytdlp(url: str, *, flat_playlist: bool = False) -> dict:
         "--no-warnings",
         "--skip-download",
         "--dump-single-json",
+        "--flat-playlist",
+        url,
     ]
-
-    if flat_playlist:
-        command.append("--flat-playlist")
-    else:
-        command.append("--no-playlist")
-
-    command.append(url)
 
     result = subprocess.run(
         command,
@@ -211,62 +211,52 @@ def remote_video_metadata(entry: dict) -> dict | None:
     if not video_id:
         return None
 
-    title = entry.get("title")
-    author = entry.get("channel") or entry.get("uploader")
-    author_id = entry.get("channel_id") or ""
     duration = entry.get("duration")
-    upload_date = entry.get("upload_date")
-
-    # Fetch additional metadata only when important fields are missing.
-    if not title or not author or not author_id or duration is None:
-        try:
-            detail = run_ytdlp(
-                f"https://www.youtube.com/watch?v={video_id}"
-            )
-
-            title = title or detail.get("title")
-            author = (
-                author
-                or detail.get("channel")
-                or detail.get("uploader")
-                or ""
-            )
-            author_id = author_id or detail.get("channel_id") or ""
-
-            if duration is None:
-                duration = detail.get("duration")
-
-            upload_date = upload_date or detail.get("upload_date")
-
-        except YTDLP_ERRORS as exc:
-            # A video may still be usable if its ID is known.
-            print(
-                f"      Warning: incomplete metadata for "
-                f"{video_id}: {exc}"
-            )
 
     if not isinstance(duration, (int, float)):
         duration = 0
 
-    # Match the published representation in the tested FreeTube file.
-    published = ""
-
-    if upload_date and re.fullmatch(r"\d{8}", upload_date):
-        published = upload_date
-
-    timestamp = now_ms()
-
     return {
         "videoId": video_id,
-        "title": title or f"YouTube video {video_id}",
-        "author": author or "",
-        "authorId": author_id,
-        "published": published,
+        "title": entry.get("title") or f"YouTube video {video_id}",
+        "author": entry.get("channel") or entry.get("uploader") or "",
+        "authorId": entry.get("channel_id") or "",
+        "published": "",
         "lengthSeconds": int(duration),
-        "timeAdded": timestamp,
+        "timeAdded": now_ms(),
         "type": "video",
         "playlistItemId": str(uuid.uuid4()),
     }
+
+
+def look_up_channel(video_id: str) -> str:
+    """Ask YouTube for a video's channel name. Return "" if there is no answer.
+
+    This uses oEmbed, the small public service that websites use to show a video's
+    title and channel. It is much faster than opening the video with yt-dlp.
+    """
+    video_url = f"https://www.youtube.com/watch?v={video_id}"
+    query = urlencode({"url": video_url, "format": "json"})
+
+    try:
+        with urllib.request.urlopen(
+            f"https://www.youtube.com/oembed?{query}", timeout=10
+        ) as response:
+            return json.load(response).get("author_name") or ""
+    except (OSError, ValueError):
+        # Private video, no connection, unreadable answer: the name is optional
+        return ""
+
+
+def add_missing_channels(videos: list[dict]) -> None:
+    """Fill in the channel names that were not in the playlist's details."""
+    missing = [video for video in videos if not video["author"]]
+
+    with ThreadPoolExecutor(CHANNEL_LOOKUPS) as pool:
+        names = pool.map(look_up_channel, [video["videoId"] for video in missing])
+
+        for video, name in zip(missing, names, strict=True):
+            video["author"] = name
 
 
 def local_video_metadata(
@@ -352,6 +342,7 @@ class Report:
     def __init__(self) -> None:
         self.lines: list[str] = []
         self.counts = {"converted": 0, "skipped": 0, "failed": 0}
+        self.stopped = False
 
     def add(self, result: str, message: str) -> None:
         self.counts[result] += 1
@@ -415,8 +406,9 @@ def convert_remote_playlists(
     """Convert the playlists saved from other people, using yt-dlp."""
     report.note("\nSaved playlists")
     playlists = []
+    saved = read_remote_playlists(database)[:limit]
 
-    for uid, service_id, name, url, expected in read_remote_playlists(database)[:limit]:
+    for number, (uid, service_id, name, url, expected) in enumerate(saved, start=1):
         name = (name or "").strip() or f"Saved playlist {uid}"
 
         if service_id != YOUTUBE_SERVICE_ID:
@@ -427,18 +419,25 @@ def convert_remote_playlists(
             report.add("failed", f"{name} (no link in the backup)")
             continue
 
-        print(f"Looking up {name}...")
+        print(f"[{number}/{len(saved)}] Looking up {name}...")
 
         try:
-            entries = run_ytdlp(url, flat_playlist=True).get("entries") or []
+            entries = run_ytdlp(url).get("entries") or []
             videos = [
                 video
                 for entry in entries
                 if entry and (video := remote_video_metadata(entry))
             ]
+            add_missing_channels(videos)
         except YTDLP_ERRORS as exc:
             report.add("failed", f"{name} ({exc})")
             continue
+        except KeyboardInterrupt:
+            # Ctrl+C: keep the playlists that are already finished
+            left = len(saved) - number + 1
+            report.stopped = True
+            report.note(f"STOPPED: {left} saved playlists not converted")
+            break
 
         if not videos:
             report.add("failed", f"{name} (no videos found)")
@@ -452,6 +451,9 @@ def convert_remote_playlists(
 
         if expected is not None and len(videos) != expected:
             message += f", NewPipe remembered {expected}"
+
+        if unnamed := sum(not video["author"] for video in videos):
+            message += f", {unnamed} without a channel name"
 
         report.add("converted", message)
 
@@ -538,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Import this file in FreeTube: {args.output}")
     print(f"Details: {report_path}")
-    return 1 if report.counts["failed"] else 0
+    return 1 if report.counts["failed"] or report.stopped else 0
 
 
 if __name__ == "__main__":

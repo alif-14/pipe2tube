@@ -36,10 +36,14 @@ python3 -m venv .venv
    ```
 
 4. In FreeTube, go to **Settings > Data > Import Playlists** and choose
-   `freetube-playlists.db`. It contains all the converted playlists. **Export your current FreeTube playlists
-   first**, as a backup.
+   `freetube-playlists.db`. It contains all the converted playlists. **Export
+   your current FreeTube playlists first**, as a backup.
 5. If it looks right, run the command again with `--overwrite` instead of
    `--limit 1`, and import the new file.
+
+Saved playlists take time: a real backup with 130 of them took 25 minutes, about
+12 seconds each. If you stop with Ctrl+C, the playlists that are already finished
+are still written to the file.
 
 You can also give it the `newpipe.db` file from inside the `.zip`.
 
@@ -69,8 +73,9 @@ Tested with FreeTube 0.26.1 Beta (Flatpak) and a real NewPipe backup.
 
 Your backup stays on your computer and is never changed. From a `.zip`, only the
 playlist database is read, through a temporary copy that is deleted at the end.
-Your NewPipe settings are not touched. For saved
-playlists, yt-dlp contacts YouTube. Use `--type local` to stay offline.
+Your NewPipe settings are not touched. For saved playlists, pipe2tube contacts
+YouTube: yt-dlp fetches the list of videos, and any missing channel names are
+looked up separately. Use `--type local` to stay offline.
 
 ## Alternative
 

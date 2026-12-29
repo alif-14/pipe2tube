@@ -65,6 +65,12 @@ Tested with FreeTube 0.26.1 Beta (Flatpak) and a real NewPipe backup.
 - YouTube only. SoundCloud, PeerTube and other services are skipped.
 - A saved playlist gets the videos it has on YouTube **today**, which may differ
   from when you saved it. Private or deleted playlists fail.
+- Private and deleted videos are left out of saved playlists, and counted in the
+  report. Your own playlists keep all their videos, because pipe2tube doesn't
+  check them on YouTube.
+- FreeTube recognises playlists by name. If two have the same name in your
+  backup, the second becomes "Music (2)". If FreeTube already has a playlist
+  with that name, it adds the videos to it.
 - NewPipe doesn't record when you added a video, so FreeTube shows the date of
   the conversion.
 - FreeTube may change its playlist format in the future.

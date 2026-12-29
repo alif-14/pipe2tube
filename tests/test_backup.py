@@ -64,10 +64,16 @@ def fake_youtube(monkeypatch):
 
     def answer(url):
         if url.endswith("list=bad"):
-            raise RuntimeError("This playlist does not exist")
+            raise RuntimeError("ERROR: [youtube:tab] bad: YouTube said: It is gone.")
         video = {"id": "remoteVide3", "title": "Three", "duration": 30}
-        # None is an entry that yt-dlp could not read
-        return {"entries": [{**video, "channel": "C", "channel_id": "UC3"}, None]}
+        return {
+            "entries": [
+                {**video, "channel": "C", "channel_id": "UC3"},
+                {"id": "privateVid4", "title": "[Private video]", "duration": None},
+                {"id": "deletedVid5", "title": "[Deleted video]", "duration": None},
+                None,  # an entry that yt-dlp could not read
+            ]
+        }
 
     monkeypatch.setattr(pipe2tube, "run_ytdlp", answer)
     monkeypatch.setattr(pipe2tube, "look_up_channel", lambda _: "Looked up")
@@ -105,11 +111,40 @@ def test_report_separates_own_and_saved_playlists(backup, fake_youtube, tmp_path
         "CONVERTED: Été 日本 (1 videos)",
         "",
         "Saved playlists",
-        "CONVERTED: Saved (1 videos), 1 unavailable",
-        "FAILED: Deleted (This playlist does not exist)",
+        "CONVERTED: Saved (1 videos), left out 3: 1 private, 1 deleted, 1 unreadable",
+        "FAILED: Deleted",
+        "        YouTube says: It is gone.",
+        "        Check it yourself: https://www.youtube.com/playlist?list=bad",
         "",
         "Playlists: 3 converted, 0 skipped, 1 failed",
     ]
+
+
+def test_unknown_errors_are_shown_as_they_are():
+    message = pipe2tube.explain_error(RuntimeError("ERROR: no connection"))
+    assert message == "yt-dlp says: ERROR: no connection"
+
+
+def test_a_real_video_can_be_called_private_video():
+    entry = {"id": "remoteVide3", "title": "[Private video]", "duration": 30}
+    assert pipe2tube.why_unavailable(entry) is None
+
+
+def test_duplicate_names_are_renamed():
+    names = ["Music", "Music", "Music (2)", "Music", "music"]
+    playlists = [{"playlistName": name, "videos": []} for name in names]
+    report = pipe2tube.Report()
+
+    pipe2tube.rename_duplicates(playlists, report)
+
+    assert [playlist["playlistName"] for playlist in playlists] == [
+        "Music",
+        "Music (3)",
+        "Music (2)",
+        "Music (4)",
+        "music",
+    ]
+    assert len(report.lines) == 2
 
 
 def test_only_missing_channels_are_looked_up(fake_youtube):

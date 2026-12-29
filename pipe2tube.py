@@ -25,6 +25,7 @@ import time
 import urllib.request
 import uuid
 import zipfile
+from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -39,6 +40,9 @@ CHANNEL_LOOKUPS = 4
 
 # What can go wrong with one playlist without stopping the others
 YTDLP_ERRORS = (RuntimeError, OSError, subprocess.TimeoutExpired)
+
+# yt-dlp gives these titles to videos that nobody can watch any more
+UNAVAILABLE_TITLES = {"[Private video]": "private", "[Deleted video]": "deleted"}
 
 VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
@@ -199,6 +203,30 @@ def run_ytdlp(url: str) -> dict:
         raise RuntimeError("yt-dlp returned an unexpected result")
 
     return data
+
+
+def explain_error(error: Exception) -> str:
+    """Say who reported a problem, so YouTube's answer doesn't look like our bug."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "yt-dlp got no answer in time."
+
+    if match := re.search(r"YouTube said: (.+)", str(error)):
+        return f"YouTube says: {match.group(1)}"
+
+    # Not an error we know: show it as it is instead of guessing
+    return f"yt-dlp says: {error}"
+
+
+def why_unavailable(entry: dict | None) -> str | None:
+    """Return why a video can't be used, or None if nothing is wrong with it."""
+    if not entry:
+        return "unreadable"
+
+    # A real video could have such a title, but it would also have a duration
+    if entry.get("duration") is None:
+        return UNAVAILABLE_TITLES.get(entry.get("title"))
+
+    return None
 
 
 def remote_video_metadata(entry: dict) -> dict | None:
@@ -423,14 +451,24 @@ def convert_remote_playlists(
 
         try:
             entries = run_ytdlp(url).get("entries") or []
-            videos = [
-                video
-                for entry in entries
-                if entry and (video := remote_video_metadata(entry))
-            ]
+            videos = []
+            left_out = Counter()
+
+            for entry in entries:
+                if reason := why_unavailable(entry):
+                    left_out[reason] += 1
+                elif video := remote_video_metadata(entry):
+                    videos.append(video)
+                else:
+                    left_out["unreadable"] += 1
+
             add_missing_channels(videos)
         except YTDLP_ERRORS as exc:
-            report.add("failed", f"{name} ({exc})")
+            report.add(
+                "failed",
+                f"{name}\n        {explain_error(exc)}"
+                f"\n        Check it yourself: {url}",
+            )
             continue
         except KeyboardInterrupt:
             # Ctrl+C: keep the playlists that are already finished
@@ -439,17 +477,20 @@ def convert_remote_playlists(
             report.note(f"STOPPED: {left} saved playlists not converted")
             break
 
+        reasons = ", ".join(f"{n} {reason}" for reason, n in left_out.items())
+
         if not videos:
-            report.add("failed", f"{name} (no videos found)")
+            report.add("failed", f"{name} (no usable videos: {reasons or 'empty'})")
             continue
 
         playlists.append(make_playlist(name, videos))
         message = f"{name} ({len(videos)} videos)"
 
-        if len(videos) < len(entries):
-            message += f", {len(entries) - len(videos)} unavailable"
+        if reasons:
+            message += f", left out {left_out.total()}: {reasons}"
 
-        if expected is not None and len(videos) != expected:
+        # NewPipe uses negative numbers when it doesn't know the count
+        if expected is not None and expected >= 0 and len(videos) != expected:
             message += f", NewPipe remembered {expected}"
 
         if unnamed := sum(not video["author"] for video in videos):
@@ -458,6 +499,33 @@ def convert_remote_playlists(
         report.add("converted", message)
 
     return playlists
+
+
+def rename_duplicates(playlists: list[dict], report: Report) -> None:
+    """Give playlists with the same name different names: "Music", "Music (2)"...
+
+    FreeTube recognises playlists by name, so it could mix them up otherwise.
+    """
+    original_names = {playlist["playlistName"] for playlist in playlists}
+    used = set()
+
+    for playlist in playlists:
+        name = new_name = playlist["playlistName"]
+        number = 2
+
+        while new_name in used or (new_name != name and new_name in original_names):
+            new_name = f"{name} ({number})"
+            number += 1
+
+        used.add(new_name)
+
+        if new_name != name:
+            playlist["playlistName"] = new_name
+            report.note(
+                f'RENAMED: "{name}" ({len(playlist["videos"])} videos) '
+                f'is now "{new_name}", '
+                "because another playlist has that name"
+            )
 
 
 def parse_arguments(argv: list[str] | None) -> argparse.Namespace:
@@ -523,8 +591,10 @@ def main(argv: list[str] | None = None) -> int:
             if args.type in ("all", "remote"):
                 playlists += convert_remote_playlists(database, report, args.limit)
 
+        report.note("")
+        rename_duplicates(playlists, report)
         counts = ", ".join(f"{n} {result}" for result, n in report.counts.items())
-        report.note(f"\nPlaylists: {counts}")
+        report.note(f"Playlists: {counts}")
 
         if not playlists:
             print("Nothing to import, so no file was created.")
